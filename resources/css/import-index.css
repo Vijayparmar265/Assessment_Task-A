@@ -1,0 +1,45 @@
+.stat-card {
+    position: relative;
+    overflow: hidden;
+}
+
+.stat-card .stat-value {
+    transition: all 0.3s ease;
+}
+
+.stat-card.updating .stat-value {
+    color: var(--primary);
+    transform: scale(1.1);
+}
+
+@keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.7; }
+}
+
+.processing-indicator {
+    display: inline-block;
+    animation: pulse 1.5s ease-in-out infinite;
+}
+
+#processingDetails {
+    animation: fadeIn 0.5s ease-in;
+}
+
+@keyframes fadeIn {
+    from { opacity: 0; transform: translateY(-10px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.progress-bar {
+    transition: width 0.5s ease-out;
+}
+
+#liveStats .stat-card {
+    transition: all 0.3s ease;
+}
+
+#liveStats .stat-card:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 10px 20px rgba(0,0,0,0.1);
+}
