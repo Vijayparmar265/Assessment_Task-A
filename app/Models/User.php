@@ -45,4 +45,20 @@ class User extends Authenticatable
             'password' => 'hashed',
         ];
     }
+
+    /**
+     * Get the user's discount activities
+     */
+    public function discountActivities()
+    {
+        return $this->hasMany(\App\Models\DiscountActivity::class);
+    }
+
+    /**
+     * Get the user's assigned discounts
+     */
+    public function userDiscounts()
+    {
+        return $this->hasMany(\YourVendor\UserDiscounts\Models\UserDiscount::class);
+    }
 }
