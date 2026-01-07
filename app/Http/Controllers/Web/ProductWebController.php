@@ -118,8 +118,8 @@ class ProductWebController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'filename' => 'required|string|max:255',
-            'mime_type' => 'required|string',
-            'total_size' => 'required|integer|min:1',
+            'mime_type' => 'required|string|in:image/jpeg,image/jpg,image/png,image/gif,image/webp,image/bmp',
+            'total_size' => 'required|integer|min:1|max:10485760', // 10MB max
             'total_chunks' => 'required|integer|min:1',
             'checksum' => 'nullable|string|size:64',
             'chunk_size' => 'nullable|integer|min:1024',
@@ -225,7 +225,18 @@ class ProductWebController extends Controller
         }
 
         try {
+            \Log::info('Starting upload completion', [
+                'uuid' => $uuid,
+                'imageable_type' => $request->imageable_type,
+                'imageable_id' => $request->imageable_id,
+            ]);
+
             $upload = $this->uploadService->completeUpload($uuid);
+
+            \Log::info('Upload completed successfully', [
+                'uuid' => $uuid,
+                'storage_path' => $upload->storage_path,
+            ]);
 
             if ($request->imageable_type && $request->imageable_id) {
                 $processSync = $request->get('process_sync', true);
@@ -248,12 +259,23 @@ class ProductWebController extends Controller
                     
                     $imageable = $imageableClass::findOrFail($request->imageable_id);
                     
+                    \Log::info('Processing image variants', [
+                        'uuid' => $uuid,
+                        'imageable_type' => $imageableClass,
+                        'imageable_id' => $request->imageable_id,
+                    ]);
+
                     $images = $this->imageService->processImage(
                         $upload,
                         $imageable,
                         $request->set_as_primary ?? false
                     );
                     
+                    \Log::info('Image processing completed', [
+                        'uuid' => $uuid,
+                        'images_created' => count($images),
+                    ]);
+
                     $message = 'Upload completed and images processed successfully';
                     
                     return response()->json([

@@ -107,8 +107,8 @@ function openImageUpload(productId, productName, imageableType = 'App\\Models\\P
             <div id="dropZone-${productId}" style="border: 2px dashed var(--border); border-radius: 0.5rem; padding: 2rem; text-align: center; cursor: pointer; transition: all 0.3s;">
                 <div style="font-size: 3rem; margin-bottom: 0.5rem;">🖼️</div>
                 <div style="font-weight: 600; margin-bottom: 0.25rem;">Click or drag image here</div>
-                <div style="font-size: 0.875rem; color: var(--text-light);">JPG, PNG (max 10MB)</div>
-                <input type="file" id="fileInput-${productId}" accept="image/*" style="display: none;">
+                <div style="font-size: 0.875rem; color: var(--text-light);">JPG, PNG, GIF, WebP, BMP (max 10MB)</div>
+                <input type="file" id="fileInput-${productId}" accept="image/jpeg,image/jpg,image/png,image/gif,image/webp,image/bmp" style="display: none;">
             </div>
             
             <div id="progress-${productId}" style="display: none; margin-top: 1rem;">

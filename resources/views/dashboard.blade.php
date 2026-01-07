@@ -3,11 +3,11 @@
 @section('title', 'Dashboard - Task A')
 
 @section('content')
-<div class="text-center mb-2">
-    <h1 style="font-size: 2.5rem; font-weight: 700; color: white; margin-bottom: 0.5rem;">
+<div class="text-center mb-2" style="animation: fadeInUp 0.6s ease-out;">
+    <h1 style="font-size: 3rem; font-weight: 800; background: linear-gradient(135deg, #ffffff 0%, rgba(255,255,255,0.95) 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: 0.75rem; letter-spacing: -0.025em; text-shadow: 0 2px 4px rgba(0,0,0,0.1);">
         Bulk Import & Image Upload System
     </h1>
-    <p style="color: rgba(255,255,255,0.9); font-size: 1.1rem;">
+    <p style="color: rgba(255,255,255,0.95); font-size: 1.125rem; font-weight: 500; max-width: 42rem; margin: 0 auto; line-height: 1.6;">
         Production-ready Laravel implementation with chunked uploads and CSV import
     </p>
 </div>

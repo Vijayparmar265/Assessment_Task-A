@@ -3,16 +3,13 @@
 namespace App\Services;
 
 use App\Models\Upload;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Illuminate\Http\UploadedFile;
 
 class ChunkedUploadService
 {
-    private const CHUNK_STORAGE_PATH = 'chunks';
-    private const FINAL_STORAGE_PATH = 'uploads';
-    private const STORAGE_DISK = 'public'; // Use public disk for web-accessible files
+    private const CHUNK_SIZE = 1024 * 1024; // 1MB chunks
 
     /**
      * Initialize a new chunked upload
@@ -23,10 +20,12 @@ class ChunkedUploadService
         int $totalSize,
         int $totalChunks,
         ?string $checksum = null,
-        int $chunkSize = 1048576 // 1MB default
+        int $chunkSize = self::CHUNK_SIZE
     ): Upload {
-        $upload = Upload::create([
-            'uuid' => (string) Str::uuid(),
+        $uuid = Str::uuid()->toString();
+
+        return Upload::create([
+            'uuid' => $uuid,
             'original_filename' => $filename,
             'mime_type' => $mimeType,
             'total_size' => $totalSize,
@@ -36,171 +35,132 @@ class ChunkedUploadService
             'checksum' => $checksum,
             'status' => 'pending',
         ]);
-
-        // Create temporary directory for chunks (use local disk for temp files)
-        $this->ensureChunkDirectory($upload->uuid);
-
-        Log::info("Chunked upload initialized", [
-            'uuid' => $upload->uuid,
-            'filename' => $filename,
-            'total_chunks' => $totalChunks,
-        ]);
-
-        return $upload;
     }
 
     /**
      * Upload a single chunk
      */
-    public function uploadChunk(
-        string $uploadUuid,
-        int $chunkNumber,
-        UploadedFile $chunkFile
-    ): array {
+    public function uploadChunk(string $uploadUuid, int $chunkNumber, UploadedFile $chunkFile): array
+    {
         $upload = Upload::where('uuid', $uploadUuid)->firstOrFail();
 
-        // Validate chunk number
-        if ($chunkNumber < 0 || $chunkNumber >= $upload->total_chunks) {
-            throw new \InvalidArgumentException("Invalid chunk number: {$chunkNumber}");
+        if ($upload->status === 'completed') {
+            throw new \Exception('Upload already completed');
         }
 
-        // Check if chunk already exists (idempotent)
-        if ($upload->hasChunk($chunkNumber)) {
-            Log::info("Chunk already uploaded, skipping", [
-                'uuid' => $uploadUuid,
-                'chunk' => $chunkNumber,
-            ]);
-
-            return [
-                'success' => true,
-                'message' => 'Chunk already exists',
-                'chunk_number' => $chunkNumber,
-                'progress' => $upload->getProgressPercentage(),
-            ];
+        // Ensure directory exists
+        $chunkDir = "uploads/{$upload->uuid}/chunks";
+        if (!Storage::disk('local')->exists($chunkDir)) {
+            Storage::disk('local')->makeDirectory($chunkDir);
         }
 
-        // Store chunk in local disk (temporary)
+        // Store the chunk
         $chunkPath = $this->getChunkPath($upload->uuid, $chunkNumber);
-        Storage::disk('local')->put($chunkPath, $chunkFile->get());
+        $chunkFile->storeAs(dirname($chunkPath), basename($chunkPath), 'local');
 
-        // Update upload record
-        $upload->addChunk($chunkNumber);
-        $upload->status = 'uploading';
-        $upload->save();
-
-        Log::info("Chunk uploaded successfully", [
-            'uuid' => $uploadUuid,
-            'chunk' => $chunkNumber,
-            'progress' => $upload->getProgressPercentage(),
-        ]);
+        // Update uploaded chunks tracking
+        $uploadedChunks = $upload->uploaded_chunks ?? [];
+        if (!in_array($chunkNumber, $uploadedChunks)) {
+            $uploadedChunks[] = $chunkNumber;
+            $upload->update([
+                'uploaded_chunks' => $uploadedChunks,
+                'status' => 'uploading',
+            ]);
+        }
 
         return [
-            'success' => true,
-            'message' => 'Chunk uploaded successfully',
             'chunk_number' => $chunkNumber,
-            'progress' => $upload->getProgressPercentage(),
-            'uploaded_chunks' => count($upload->uploaded_chunks ?? []),
+            'uploaded_chunks' => count($uploadedChunks),
             'total_chunks' => $upload->total_chunks,
+            'is_complete' => count($uploadedChunks) === $upload->total_chunks,
         ];
     }
 
     /**
-     * Complete the upload by assembling all chunks
+     * Complete the upload and assemble chunks
      */
     public function completeUpload(string $uploadUuid): Upload
     {
         $upload = Upload::where('uuid', $uploadUuid)->firstOrFail();
 
+        if ($upload->status === 'completed') {
+            return $upload;
+        }
+
         // Verify all chunks are uploaded
-        if (count($upload->uploaded_chunks ?? []) !== $upload->total_chunks) {
-            throw new \RuntimeException(
-                "Not all chunks uploaded. Expected {$upload->total_chunks}, got " . 
-                count($upload->uploaded_chunks ?? [])
-            );
+        $uploadedChunks = $upload->uploaded_chunks ?? [];
+        if (count($uploadedChunks) !== $upload->total_chunks) {
+            throw new \Exception('Not all chunks have been uploaded');
         }
 
-        // Assemble chunks
-        $finalPath = $this->assembleChunks($upload);
+        // Assemble all chunks into final file
+        $finalPath = $this->assembleFinalFile($upload);
 
-        // Validate checksum if provided
+        // Verify checksum if provided
         if ($upload->checksum) {
-            $this->validateChecksum($finalPath, $upload->checksum);
+            $actualChecksum = hash_file('sha256', Storage::disk('local')->path($finalPath));
+            if ($actualChecksum !== $upload->checksum) {
+                $this->cleanup($upload);
+                throw new \Exception('Checksum verification failed');
+            }
         }
 
-        // Update upload record
-        $upload->storage_path = $finalPath;
-        $upload->status = 'completed';
-        $upload->save();
-
-        // Cleanup chunks
-        $this->cleanupChunks($upload->uuid);
-
-        Log::info("Upload completed successfully", [
-            'uuid' => $uploadUuid,
-            'path' => $finalPath,
+        $upload->update([
+            'storage_path' => $finalPath,
+            'status' => 'completed',
         ]);
+
+        // Clean up chunk files
+        $this->cleanupChunks($upload);
 
         return $upload;
     }
 
     /**
-     * Resume an interrupted upload
+     * Resume an existing upload
      */
-    public function getUploadStatus(string $uploadUuid): array
+    public function resume(string $uuid): ?Upload
     {
-        $upload = Upload::where('uuid', $uploadUuid)->firstOrFail();
-
-        $missingChunks = [];
-        for ($i = 0; $i < $upload->total_chunks; $i++) {
-            if (!$upload->hasChunk($i)) {
-                $missingChunks[] = $i;
-            }
-        }
-
-        return [
-            'uuid' => $upload->uuid,
-            'status' => $upload->status,
-            'progress' => $upload->getProgressPercentage(),
-            'uploaded_chunks' => $upload->uploaded_chunks ?? [],
-            'missing_chunks' => $missingChunks,
-            'total_chunks' => $upload->total_chunks,
-            'is_complete' => $upload->isComplete(),
-        ];
+        return Upload::where('uuid', $uuid)
+            ->whereIn('status', ['pending', 'uploading'])
+            ->first();
     }
 
     /**
      * Assemble all chunks into final file
      */
-    private function assembleChunks(Upload $upload): string
+    private function assembleFinalFile(Upload $upload): string
     {
-        $finalFilename = $this->generateFinalFilename($upload);
-        $finalPath = self::FINAL_STORAGE_PATH . '/' . $finalFilename;
-        
-        // Use public disk for final file (web-accessible)
-        $finalFile = Storage::disk(self::STORAGE_DISK)->path($finalPath);
+        $finalDir = "uploads/{$upload->uuid}";
+        $finalPath = "{$finalDir}/{$upload->original_filename}";
         
         // Ensure directory exists
-        $directory = dirname($finalFile);
-        if (!file_exists($directory)) {
-            mkdir($directory, 0755, true);
+        if (!Storage::disk('local')->exists($finalDir)) {
+            Storage::disk('local')->makeDirectory($finalDir);
         }
 
-        $handle = fopen($finalFile, 'wb');
+        // Sort chunks to ensure correct order
+        $uploadedChunks = $upload->uploaded_chunks ?? [];
+        sort($uploadedChunks);
+
+        // Use temporary file for better memory efficiency with large files
+        $tempPath = Storage::disk('local')->path($finalPath);
+        $handle = fopen($tempPath, 'wb');
+
         if (!$handle) {
-            throw new \RuntimeException("Failed to create final file: {$finalPath}");
+            throw new \Exception("Failed to create final file");
         }
 
         try {
-            // Append each chunk in order (chunks are in local disk)
-            for ($i = 0; $i < $upload->total_chunks; $i++) {
-                $chunkPath = Storage::disk('local')->path($this->getChunkPath($upload->uuid, $i));
+            foreach ($uploadedChunks as $chunkNumber) {
+                $chunkPath = $this->getChunkPath($upload->uuid, $chunkNumber);
                 
-                if (!file_exists($chunkPath)) {
-                    throw new \RuntimeException("Chunk {$i} not found at {$chunkPath}");
+                if (!Storage::disk('local')->exists($chunkPath)) {
+                    throw new \Exception("Chunk {$chunkNumber} not found at {$chunkPath}");
                 }
 
-                $chunkData = file_get_contents($chunkPath);
-                fwrite($handle, $chunkData);
+                $chunkContent = Storage::disk('local')->get($chunkPath);
+                fwrite($handle, $chunkContent);
             }
         } finally {
             fclose($handle);
@@ -210,78 +170,36 @@ class ChunkedUploadService
     }
 
     /**
-     * Validate file checksum
-     */
-    private function validateChecksum(string $filePath, string $expectedChecksum): void
-    {
-        $actualChecksum = hash_file('sha256', Storage::disk(self::STORAGE_DISK)->path($filePath));
-
-        if ($actualChecksum !== $expectedChecksum) {
-            // Delete corrupted file
-            Storage::disk(self::STORAGE_DISK)->delete($filePath);
-
-            throw new \RuntimeException(
-                "Checksum mismatch! Expected: {$expectedChecksum}, Got: {$actualChecksum}"
-            );
-        }
-
-        Log::info("Checksum validation passed", [
-            'path' => $filePath,
-            'checksum' => $actualChecksum,
-        ]);
-    }
-
-    /**
      * Get chunk storage path
      */
     private function getChunkPath(string $uuid, int $chunkNumber): string
     {
-        return self::CHUNK_STORAGE_PATH . '/' . $uuid . '/chunk_' . str_pad($chunkNumber, 6, '0', STR_PAD_LEFT);
+        return "uploads/{$uuid}/chunks/chunk_{$chunkNumber}";
     }
 
     /**
-     * Ensure chunk directory exists
+     * Clean up chunk files after assembly
      */
-    private function ensureChunkDirectory(string $uuid): void
+    private function cleanupChunks(Upload $upload): void
     {
-        $path = self::CHUNK_STORAGE_PATH . '/' . $uuid;
-        Storage::disk('local')->makeDirectory($path); // Chunks in local disk
+        $chunkDir = "uploads/{$upload->uuid}/chunks";
+        Storage::disk('local')->deleteDirectory($chunkDir);
     }
 
     /**
-     * Cleanup chunk files after assembly
+     * Clean up all upload files
      */
-    private function cleanupChunks(string $uuid): void
+    private function cleanup(Upload $upload): void
     {
-        $path = self::CHUNK_STORAGE_PATH . '/' . $uuid;
-        Storage::disk('local')->deleteDirectory($path); // Clean from local disk
-
-        Log::info("Cleaned up chunks", ['uuid' => $uuid]);
+        Storage::disk('local')->deleteDirectory("uploads/{$upload->uuid}");
+        $upload->update(['status' => 'failed']);
     }
 
     /**
-     * Generate final filename
+     * Get the path to the uploaded file
      */
-    private function generateFinalFilename(Upload $upload): string
+    public function getUploadedPath(Upload $upload): string
     {
-        $extension = pathinfo($upload->original_filename, PATHINFO_EXTENSION);
-        return $upload->uuid . '.' . $extension;
-    }
-
-    /**
-     * Cancel and cleanup an upload
-     */
-    public function cancelUpload(string $uploadUuid): void
-    {
-        $upload = Upload::where('uuid', $uploadUuid)->firstOrFail();
-
-        // Cleanup chunks
-        $this->cleanupChunks($upload->uuid);
-
-        // Update status
-        $upload->status = 'failed';
-        $upload->save();
-
-        Log::info("Upload cancelled", ['uuid' => $uploadUuid]);
+        return $upload->storage_path ?? "uploads/{$upload->uuid}/{$upload->original_filename}";
     }
 }

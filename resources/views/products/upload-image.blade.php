@@ -78,7 +78,7 @@
     </div>
     
     <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 1rem;">
-        @foreach($product->images->where('variant_type', 'original')->unique('upload_id') as $image)
+        @foreach($product->images->where('variant', 'original')->unique('upload_id') as $image)
         <div style="border: 2px solid var(--border); border-radius: 0.5rem; padding: 1rem;">
             <img src="{{ asset('storage/' . $image->path) }}" 
                  alt="Product image" 
@@ -266,7 +266,8 @@ async function completeUpload() {
             body: JSON.stringify({
                 imageable_type: 'App\\Models\\Product',
                 imageable_id: {{ $product->id }},
-                set_as_primary: true
+                set_as_primary: true,
+                process_sync: true
             })
         });
         
@@ -275,10 +276,11 @@ async function completeUpload() {
         if (data.success) {
             showSuccess();
         } else {
-            throw new Error(data.message || 'Failed to complete upload');
+            throw new Error(data.error || data.message || 'Failed to complete upload');
         }
     } catch (error) {
-        progressText.textContent = `Error: ${error.message}`;
+        progressText.textContent = `❌ Error: ${error.message}`;
+        console.error('Upload error:', error);
     }
 }
 

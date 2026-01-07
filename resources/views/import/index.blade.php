@@ -110,6 +110,7 @@
 
 @section('scripts')
 <script>
+const csrfToken = '{{ csrf_token() }}';
 let selectedFile = null;
 let importLogId = null;
 
@@ -268,6 +269,14 @@ importBtn.addEventListener('click', async () => {
             },
             body: formData
         });
+        
+        // Check if response is JSON
+        const contentType = response.headers.get('content-type');
+        if (!contentType || !contentType.includes('application/json')) {
+            const text = await response.text();
+            console.error('Non-JSON response:', text);
+            throw new Error('Server returned HTML instead of JSON. Check server logs for errors.');
+        }
         
         const data = await response.json();
         console.log('Import response:', data);
